@@ -1,0 +1,32 @@
+# Breaker databases contain normalized payload text -- never commit them.
+data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# Secrets / local config
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+credentials.json
+*secret*
+
+# Logs and runtime output
+*.log
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+*.egg-info/
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
