@@ -15,9 +15,10 @@ from __future__ import annotations
 import math
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Mapping
+from urllib.parse import urlparse
 
 __all__ = ["BreakerConfig", "DEFAULT_DB_PATH"]
 
@@ -98,6 +99,14 @@ class BreakerConfig:
     cooldown_seconds: int = 60
     max_payload_chars: int = 64_000
     max_calls_per_minute: int = 60
+    # Milestone 2 server settings.
+    host: str = "127.0.0.1"
+    port: int = 8002
+    api_token: str | None = field(default=None, repr=False)
+    allowed_hosts: tuple[str, ...] = ("127.0.0.1", "localhost", "::1")
+    max_body_bytes: int = 1_048_576
+    agentgate_url: str | None = None
+    agentgate_token: str | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         # db_path: a non-empty string (pathlib.Path is accepted and
@@ -162,6 +171,62 @@ class BreakerConfig:
             _MAX_CALLS_PER_MINUTE_CEILING,
         )
 
+        # --- Milestone 2 server settings ---
+        if not isinstance(self.host, str) or not self.host.strip() \
+                or any(c.isspace() for c in self.host) or "\x00" in self.host:
+            raise ValueError(f"host must be a non-empty hostname/IP, got {self.host!r}")
+        object.__setattr__(self, "host", self.host.strip())
+        _check_int("port", self.port, 1, 65535)
+        _check_int("max_body_bytes", self.max_body_bytes, 1024, 16 * 1024 * 1024)
+        if self.api_token is not None:
+            if not isinstance(self.api_token, str) or len(self.api_token) < 16:
+                raise ValueError(
+                    "api_token must be at least 16 characters when set; "
+                    "generate a long random token"
+                )
+        hosts = self.allowed_hosts
+        if isinstance(hosts, str):
+            hosts = tuple(h.strip() for h in hosts.split(",") if h.strip())
+        if not isinstance(hosts, (tuple, list)) or not hosts:
+            raise ValueError("allowed_hosts must be a non-empty tuple of hostnames")
+        cleaned_hosts = []
+        for entry in hosts:
+            if not isinstance(entry, str) or not entry.strip():
+                raise ValueError(f"allowed_hosts entry must be a hostname, got {entry!r}")
+            entry = entry.strip().lower()
+            if entry == "*" or "://" in entry or "/" in entry or any(
+                c.isspace() for c in entry
+            ):
+                raise ValueError(
+                    f"allowed_hosts entry {entry!r} is not a plain hostname; "
+                    "wildcards would disable the DNS-rebinding guard"
+                )
+            cleaned_hosts.append(entry)
+        object.__setattr__(self, "allowed_hosts", tuple(cleaned_hosts))
+        if self.agentgate_url is not None:
+            if not isinstance(self.agentgate_url, str) or not self.agentgate_url.strip():
+                raise ValueError("agentgate_url must be a non-empty URL when set")
+            url = self.agentgate_url.strip().rstrip("/")
+            parsed = urlparse(url)
+            if parsed.scheme not in ("http", "https") or not parsed.netloc:
+                raise ValueError(f"agentgate_url must be an http(s) URL, got {url!r}")
+            if parsed.username or parsed.password:
+                raise ValueError(
+                    "agentgate_url must not embed credentials; "
+                    "use AGENTGATE_API_TOKEN instead"
+                )
+            if parsed.query or parsed.fragment:
+                raise ValueError("agentgate_url must not contain a query or fragment")
+            object.__setattr__(self, "agentgate_url", url)
+        if self.agentgate_token is not None:
+            if not isinstance(self.agentgate_token, str) or not self.agentgate_token:
+                raise ValueError("agentgate_token must be non-empty when set")
+            if self.agentgate_url is None:
+                raise ValueError(
+                    "agentgate_token is set but agentgate_url is not; "
+                    "set AGENTGATE_URL or remove the token"
+                )
+
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "BreakerConfig":
         """Build a config from ``AGENTBREAKER_*`` environment variables.
@@ -211,6 +276,37 @@ class BreakerConfig:
             if not _FLOAT_RE.match(text):
                 raise ValueError(f"{var_name} must be a number, got {raw!r}")
             kwargs[field_name] = float(text)
+
+        # Milestone 2 server settings.
+        for var_name, field_name in (
+            ("AGENTBREAKER_HOST", "host"),
+            ("AGENTBREAKER_API_TOKEN", "api_token"),
+            ("AGENTBREAKER_ALLOWED_HOSTS", "allowed_hosts"),
+            ("AGENTGATE_URL", "agentgate_url"),
+        ):
+            raw = source.get(var_name)
+            if raw is not None:
+                if not raw.strip():
+                    raise ValueError(f"{var_name} must not be empty")
+                kwargs[field_name] = raw.strip()
+        agentgate_token = source.get("AGENTGATE_API_TOKEN") or source.get(
+            "AGENTGATE_TOKEN"
+        )
+        if agentgate_token is not None:
+            if not agentgate_token.strip():
+                raise ValueError("AGENTGATE_API_TOKEN must not be empty")
+            kwargs["agentgate_token"] = agentgate_token.strip()
+        for var_name, field_name in (
+            ("AGENTBREAKER_PORT", "port"),
+            ("AGENTBREAKER_MAX_BODY_BYTES", "max_body_bytes"),
+        ):
+            raw = source.get(var_name)
+            if raw is None:
+                continue
+            text = raw.strip()
+            if not _INT_RE.match(text):
+                raise ValueError(f"{var_name} must be an integer, got {raw!r}")
+            kwargs[field_name] = int(text)
 
         try:
             return cls(**kwargs)  # type: ignore[arg-type]

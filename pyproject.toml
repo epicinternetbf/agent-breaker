@@ -1,0 +1,41 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agent-breaker"
+version = "1.0.0"
+description = "Token & retry circuit breaker for AI agents — deterministic per-run budgets and loop detection, local-first, zero-cost, no LLM judges."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.11"
+keywords = ["ai-agents", "circuit-breaker", "token-budget", "retry-loop", "llm"]
+classifiers = [
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+]
+# Only the optional HTTP server needs these; the core breaker
+# (config/detector/store/breaker/agentgate/cli) is stdlib-only.
+dependencies = [
+    "fastapi>=0.110,<1.0",
+    "uvicorn>=0.29,<1.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "httpx>=0.27"]
+
+[project.urls]
+Homepage = "https://github.com/epicinternetbf/agent-breaker"
+Repository = "https://github.com/epicinternetbf/agent-breaker"
+Issues = "https://github.com/epicinternetbf/agent-breaker/issues"
+
+[tool.setuptools]
+packages = ["src"]
+
+[tool.setuptools.package-data]
+src = ["dashboard.html"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

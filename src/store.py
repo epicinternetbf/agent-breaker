@@ -343,9 +343,71 @@ class BreakerStore:
         with self.read_connection() as conn:
             return self.fetch_run(conn, run_id)
 
+    @staticmethod
+    def _check_limit(limit: int) -> int:
+        if isinstance(limit, bool) or not isinstance(limit, int) \
+                or limit < 1 or limit > 1000:
+            raise ValueError("limit must be an integer between 1 and 1000")
+        return limit
+
+    def list_runs(self, limit: int = 50) -> list[dict]:
+        """Most recently updated runs first (dashboard/API listing)."""
+        self._check_limit(limit)
+        with self.read_connection() as conn:
+            rows = conn.execute(
+                "SELECT run_id, agent_id, state, total_input_tokens, "
+                "total_output_tokens, total_cost_usd, trip_reason, "
+                "opened_at, updated_at FROM runs "
+                "ORDER BY updated_at DESC, run_id ASC LIMIT ?",
+                (limit,),
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def list_recent_calls(self, limit: int = 50) -> list[dict]:
+        """Most recent recorded calls across all runs, newest first."""
+        self._check_limit(limit)
+        with self.read_connection() as conn:
+            rows = conn.execute(
+                "SELECT call_id, run_id, agent_id, tool_or_model, "
+                "payload_sha256, input_tokens, output_tokens, cost_usd, "
+                "is_error, decision, created_at, created_epoch "
+                "FROM calls ORDER BY call_id DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def stats(self) -> dict:
+        """Aggregate counts/totals for health and dashboard KPIs."""
+        with self.read_connection() as conn:
+            run_row = conn.execute(
+                "SELECT COUNT(*) AS runs, "
+                "SUM(CASE WHEN state = 'OPEN' THEN 1 ELSE 0 END) AS open_runs, "
+                "SUM(CASE WHEN state = 'HALF_OPEN' THEN 1 ELSE 0 END) "
+                "AS half_open_runs, "
+                "COALESCE(SUM(total_input_tokens), 0) AS input_tokens, "
+                "COALESCE(SUM(total_output_tokens), 0) AS output_tokens, "
+                "COALESCE(SUM(total_cost_usd), 0.0) AS cost_usd FROM runs"
+            ).fetchone()
+            call_row = conn.execute(
+                "SELECT COUNT(*) AS calls, "
+                "SUM(CASE WHEN decision = 'WARN' THEN 1 ELSE 0 END) AS warns, "
+                "SUM(CASE WHEN is_error = 1 THEN 1 ELSE 0 END) AS errors "
+                "FROM calls"
+            ).fetchone()
+        return {
+            "runs": int(run_row["runs"]),
+            "open_runs": int(run_row["open_runs"] or 0),
+            "half_open_runs": int(run_row["half_open_runs"] or 0),
+            "total_input_tokens": int(run_row["input_tokens"]),
+            "total_output_tokens": int(run_row["output_tokens"]),
+            "total_cost_usd": round(float(run_row["cost_usd"]), 10),
+            "recorded_calls": int(call_row["calls"]),
+            "warn_calls": int(call_row["warns"] or 0),
+            "error_calls": int(call_row["errors"] or 0),
+        }
+
     def list_calls(self, run_id: str, limit: int = 100) -> list[dict]:
-        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
-            raise ValueError("limit must be a positive integer")
+        self._check_limit(limit)
         with self.read_connection() as conn:
             rows = conn.execute(
                 "SELECT call_id, run_id, agent_id, tool_or_model, "

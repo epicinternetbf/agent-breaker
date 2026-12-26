@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>agent-breaker dashboard</title>
+<style>
+  :root { color-scheme: dark; }
+  body { font-family: system-ui, sans-serif; margin: 0; background: #0f1115; color: #e6e9ef; }
+  header { padding: 16px 20px; border-bottom: 1px solid #262b36; display: flex; gap: 16px; align-items: center; flex-wrap: wrap; }
+  h1 { font-size: 18px; margin: 0; }
+  .sub { color: #9aa4b2; font-size: 13px; }
+  main { padding: 20px; display: grid; gap: 20px; max-width: 1200px; margin: 0 auto; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; }
+  .card, section { background: #171b23; border: 1px solid #262b36; border-radius: 10px; padding: 14px; }
+  .card .label { color: #9aa4b2; font-size: 12px; text-transform: uppercase; letter-spacing: .05em; }
+  .card .value { font-size: 26px; font-weight: 650; margin-top: 4px; }
+  h2 { font-size: 15px; margin: 0 0 10px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #232833; word-break: break-all; }
+  th { color: #9aa4b2; font-weight: 600; }
+  .pill { padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 650; }
+  .CLOSED, .ALLOW { background: #12351f; color: #6fe08f; }
+  .OPEN, .BLOCK { background: #3d1620; color: #ff8fa3; }
+  .HALF_OPEN, .WARN { background: #3a2f10; color: #ffd166; }
+  input, textarea, button, select { background: #0f1115; color: #e6e9ef; border: 1px solid #333b4a; border-radius: 6px; padding: 7px 9px; font-size: 13px; }
+  button { cursor: pointer; background: #1d2534; }
+  button:hover { background: #263145; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px; }
+  textarea { width: 100%; min-height: 64px; box-sizing: border-box; }
+  pre { background: #0b0d11; border: 1px solid #232833; border-radius: 8px; padding: 10px; overflow: auto; font-size: 12px; white-space: pre-wrap; word-break: break-all; }
+  #banner { display: none; background: #3d1620; color: #ffb3c0; padding: 10px 20px; font-size: 13px; }
+  .muted { color: #9aa4b2; font-size: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>agent-breaker</h1>
+  <span class="sub">token &amp; retry circuit breaker — local dashboard</span>
+  <span style="flex:1"></span>
+  <input id="token" type="password" placeholder="API token (if set)" autocomplete="off">
+  <button id="saveToken">Save token</button>
+  <button id="refresh">Refresh</button>
+</header>
+<div id="banner"></div>
+<main>
+  <div class="cards" id="cards"></div>
+
+  <section>
+    <h2>Runs</h2>
+    <table><thead><tr>
+      <th>Run</th><th>Agent</th><th>State</th><th>Tokens</th><th>Cost USD</th>
+      <th>Trip reason</th><th>Updated</th><th></th>
+    </tr></thead><tbody id="runs"></tbody></table>
+    <p class="muted" id="runsEmpty"></p>
+  </section>
+
+  <section>
+    <h2>Recent recorded calls</h2>
+    <table><thead><tr>
+      <th>#</th><th>Run</th><th>Tool / model</th><th>Decision</th>
+      <th>Tokens</th><th>Cost USD</th><th>Payload SHA-256</th><th>Time</th>
+    </tr></thead><tbody id="calls"></tbody></table>
+  </section>
+
+  <section>
+    <h2>Quick test — POST /check</h2>
+    <div class="grid">
+      <input id="qRun" value="demo-run" aria-label="run_id">
+      <input id="qAgent" value="demo-agent" aria-label="agent_id">
+      <input id="qTool" value="gpt-4o-mini" aria-label="tool_or_model">
+      <input id="qIn" type="number" value="100" min="0" aria-label="input tokens">
+      <input id="qOut" type="number" value="50" min="0" aria-label="output tokens">
+    </div>
+    <p><textarea id="qPayload">{"prompt": "retry the failing database query"}</textarea></p>
+    <div class="row">
+      <button id="qSend">Check</button>
+      <span class="muted">Send the same payload three times to watch WARN, then BLOCK.</span>
+    </div>
+    <pre id="qResult">No check yet.</pre>
+  </section>
+</main>
+<script>
+"use strict";
+// All server-supplied values are rendered with textContent / DOM APIs,
+// never as markup: run ids, tool names and reasons are agent-controlled
+// strings and must not become markup.
+const $ = (id) => document.getElementById(id);
+const tokenKey = "agentbreaker-token";
+$("token").value = sessionStorage.getItem(tokenKey) || "";
+$("saveToken").addEventListener("click", () => {
+  sessionStorage.setItem(tokenKey, $("token").value.trim());
+  refresh();
+});
+$("refresh").addEventListener("click", refresh);
+
+function headers() {
+  const h = {"Content-Type": "application/json"};
+  const t = sessionStorage.getItem(tokenKey);
+  if (t) h["Authorization"] = "Bearer " + t;
+  return h;
+}
+async function api(path, options) {
+  const resp = await fetch(path, Object.assign({headers: headers()}, options || {}));
+  const text = await resp.text();
+  let data = null;
+  try { data = JSON.parse(text); } catch (e) { /* keep null */ }
+  if (!resp.ok) {
+    throw new Error(path + " -> " + resp.status + " " +
+      (data && data.detail ? data.detail : text.slice(0, 200)));
+  }
+  return data;
+}
+function el(tag, text, cls) {
+  const node = document.createElement(tag);
+  if (text !== undefined && text !== null) node.textContent = String(text);
+  if (cls) node.className = cls;
+  return node;
+}
+function pill(value) {
+  const span = el("span", value, "pill " + value);
+  const td = el("td"); td.appendChild(span); return td;
+}
+function showBanner(message) {
+  const banner = $("banner");
+  banner.textContent = message || "";
+  banner.style.display = message ? "block" : "none";
+}
+
+async function refresh() {
+  try {
+    const [stats, runs, calls] = await Promise.all([
+      api("/stats"), api("/runs?limit=50"), api("/calls?limit=50"),
+    ]);
+    showBanner("");
+    renderCards(stats);
+    renderRuns(runs);
+    renderCalls(calls);
+  } catch (err) {
+    showBanner("Connection/API error: " + err.message +
+      " (if an API token is configured, save it above)");
+  }
+}
+function renderCards(s) {
+  const cards = [
+    ["Runs", s.runs], ["Open circuits", s.open_runs],
+    ["Half-open", s.half_open_runs], ["Recorded calls", s.recorded_calls],
+    ["Warn calls", s.warn_calls],
+    ["Tokens", s.total_input_tokens + s.total_output_tokens],
+    ["Cost USD", "$" + Number(s.total_cost_usd).toFixed(4)],
+  ];
+  const box = $("cards"); box.replaceChildren();
+  for (const [label, value] of cards) {
+    const card = el("div", null, "card");
+    card.appendChild(el("div", label, "label"));
+    card.appendChild(el("div", value, "value"));
+    box.appendChild(card);
+  }
+}
+function renderRuns(runs) {
+  const body = $("runs"); body.replaceChildren();
+  $("runsEmpty").textContent = runs.length ? "" :
+    "No runs yet — use the quick test below or POST /check.";
+  for (const run of runs) {
+    const tr = el("tr");
+    tr.appendChild(el("td", run.run_id));
+    tr.appendChild(el("td", run.agent_id));
+    tr.appendChild(pill(run.state));
+    tr.appendChild(el("td", run.total_input_tokens + run.total_output_tokens));
+    tr.appendChild(el("td", "$" + Number(run.total_cost_usd).toFixed(6)));
+    tr.appendChild(el("td", run.trip_reason || "—"));
+    tr.appendChild(el("td", run.updated_at));
+    const actionTd = el("td");
+    const btn = el("button", "Reset");
+    btn.addEventListener("click", async () => {
+      if (!confirm("Reset run " + run.run_id +
+          "? This closes the circuit, zeroes totals and clears its calls.")) return;
+      try {
+        await api("/runs/" + encodeURIComponent(run.run_id) + "/reset",
+                  {method: "POST"});
+        refresh();
+      } catch (err) { showBanner("Reset failed: " + err.message); }
+    });
+    actionTd.appendChild(btn);
+    tr.appendChild(actionTd);
+    body.appendChild(tr);
+  }
+}
+function renderCalls(calls) {
+  const body = $("calls"); body.replaceChildren();
+  for (const call of calls) {
+    const tr = el("tr");
+    tr.appendChild(el("td", call.call_id));
+    tr.appendChild(el("td", call.run_id));
+    tr.appendChild(el("td", call.tool_or_model));
+    tr.appendChild(pill(call.decision));
+    tr.appendChild(el("td", call.input_tokens + call.output_tokens));
+    tr.appendChild(el("td", "$" + Number(call.cost_usd).toFixed(6)));
+    tr.appendChild(el("td", String(call.payload_sha256).slice(0, 16) + "…"));
+    tr.appendChild(el("td", call.created_at));
+    body.appendChild(tr);
+  }
+}
+$("qSend").addEventListener("click", async () => {
+  let payload;
+  try { payload = JSON.parse($("qPayload").value); }
+  catch (err) { $("qResult").textContent = "Payload is not valid JSON: " + err.message; return; }
+  try {
+    const verdict = await api("/check", {
+      method: "POST",
+      body: JSON.stringify({
+        run_id: $("qRun").value, agent_id: $("qAgent").value,
+        tool_or_model: $("qTool").value, payload: payload,
+        input_tokens: Number($("qIn").value),
+        output_tokens: Number($("qOut").value),
+      }),
+    });
+    $("qResult").textContent = JSON.stringify(verdict, null, 2);
+    refresh();
+  } catch (err) {
+    $("qResult").textContent = "Check failed: " + err.message;
+  }
+});
+refresh();
+setInterval(refresh, 5000);
+</script>
+</body>
+</html>
